@@ -1,0 +1,160 @@
+{
+  "comentario": "A lista FECHADA dos pontos da marca (especificação V1, D1 e 3.3). rkhl/aplicar-marca.mjs aplica cada ponto e FALHA se não achar um deles ou se a contagem não bater: é assim que uma versão nova do original que moveu um texto aparece, no próprio PR de sync. rkhl/cerca-marca.mjs confere, na imagem construída, que o texto original sumiu e o novo está lá. Identificadores (DeskVoiceCapture), variáveis DESKVOICE_*, nomes de serviço, comandos, comentários e arquivos de teste NÃO entram.",
+  "nomeDoProduto": {
+    "de": "DeskVoice",
+    "para": "RKHL Voice",
+    "arquivos": [
+      { "arquivo": "apps/panel/src/i18n/pt-BR/brains.ts", "vezes": 1 },
+      { "arquivo": "apps/panel/src/i18n/pt-BR/calls.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/pt-BR/common.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/pt-BR/health.ts", "vezes": 5 },
+      { "arquivo": "apps/panel/src/i18n/pt-BR/invite.ts", "vezes": 1 },
+      { "arquivo": "apps/panel/src/i18n/pt-BR/login.ts", "vezes": 1 },
+      { "arquivo": "apps/panel/src/i18n/pt-BR/mcp.ts", "vezes": 4 },
+      { "arquivo": "apps/panel/src/i18n/pt-BR/outbound.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/pt-BR/settings.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/pt-BR/talk.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/pt-BR/timeline.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/pt-BR/update.ts", "vezes": 4 },
+      { "arquivo": "apps/panel/src/i18n/pt-BR/whatsapp-calls.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/pt-BR/whatsapp.ts", "vezes": 3 },
+      { "arquivo": "apps/panel/src/i18n/en/brains.ts", "vezes": 1 },
+      { "arquivo": "apps/panel/src/i18n/en/calls.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/en/common.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/en/health.ts", "vezes": 5 },
+      { "arquivo": "apps/panel/src/i18n/en/invite.ts", "vezes": 1 },
+      { "arquivo": "apps/panel/src/i18n/en/login.ts", "vezes": 1 },
+      { "arquivo": "apps/panel/src/i18n/en/mcp.ts", "vezes": 4 },
+      { "arquivo": "apps/panel/src/i18n/en/outbound.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/en/settings.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/en/talk.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/en/timeline.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/en/update.ts", "vezes": 4 },
+      { "arquivo": "apps/panel/src/i18n/en/whatsapp-calls.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/en/whatsapp.ts", "vezes": 3 },
+      { "arquivo": "apps/panel/src/i18n/es/brains.ts", "vezes": 1 },
+      { "arquivo": "apps/panel/src/i18n/es/calls.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/es/common.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/es/health.ts", "vezes": 5 },
+      { "arquivo": "apps/panel/src/i18n/es/invite.ts", "vezes": 1 },
+      { "arquivo": "apps/panel/src/i18n/es/login.ts", "vezes": 1 },
+      { "arquivo": "apps/panel/src/i18n/es/mcp.ts", "vezes": 4 },
+      { "arquivo": "apps/panel/src/i18n/es/outbound.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/es/settings.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/es/talk.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/es/timeline.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/es/update.ts", "vezes": 4 },
+      { "arquivo": "apps/panel/src/i18n/es/whatsapp-calls.ts", "vezes": 2 },
+      { "arquivo": "apps/panel/src/i18n/es/whatsapp.ts", "vezes": 3 },
+      { "arquivo": "apps/panel/src/server/update.ts", "vezes": 6 },
+      { "arquivo": "apps/panel/src/server/whatsapp-calls.ts", "vezes": 1 },
+      { "arquivo": "apps/routines/src/routines/follow_up.ts", "vezes": 2 },
+      { "arquivo": "apps/routines/src/routines/summarize_call.ts", "vezes": 1 },
+      { "arquivo": "apps/routines/src/routines/deliver_crm_note.ts", "vezes": 3 },
+      { "arquivo": "packages/voice-engine/src/engines/simulated.ts", "vezes": 1 },
+      { "arquivo": "packages/tools/src/mcp/tool.ts", "vezes": 1 },
+      { "arquivo": "packages/tools/src/mcp/client.ts", "vezes": 1 }
+    ]
+  },
+  "substituicoes": [
+    {
+      "ponto": "título da aba",
+      "arquivo": "apps/panel/src/app/layout.tsx",
+      "de": "export const metadata: Metadata = { title: \"DeskVoice\" };",
+      "para": "export const metadata: Metadata = { title: \"RKHL Voice\" };"
+    },
+    {
+      "ponto": "login: a assinatura do molde no lugar do nome em texto",
+      "arquivo": "apps/panel/src/app/login/page.tsx",
+      "de": "          <span className=\"flex items-center gap-2 text-[1.2rem] font-bold tracking-[-0.01em]\">\n            <Waveform size={28} weight=\"duotone\" className=\"text-accent\" aria-hidden />\n            DeskVoice\n          </span>",
+      "para": "          <span className=\"flex items-center gap-3\" role=\"img\" aria-label=\"RKHL Voice\">\n            <RkhlMarca tamanho=\"entrada\" />\n          </span>"
+    },
+    {
+      "ponto": "login: o import do componente da marca",
+      "arquivo": "apps/panel/src/app/login/page.tsx",
+      "de": "import { Waveform } from \"@phosphor-icons/react\";",
+      "para": "import { RkhlMarca } from \"../../ui/rkhl-marca\";"
+    },
+    {
+      "ponto": "lateral e cabeçalho do celular: a assinatura do molde",
+      "arquivo": "apps/panel/src/ui/shell.tsx",
+      "de": "    <Link href=\"/calls\" className=\"flex items-center gap-2 rounded-xs text-[1.13rem] font-bold tracking-[-0.01em]\">\n      <Waveform size={24} weight=\"duotone\" className=\"text-accent\" aria-hidden />\n      DeskVoice\n    </Link>",
+      "para": "    <Link href=\"/calls\" className=\"flex items-center gap-2.5 rounded-xs\" role=\"img\" aria-label=\"RKHL Voice\">\n      <RkhlMarca tamanho=\"painel\" />\n    </Link>"
+    },
+    {
+      "ponto": "lateral: o import do componente da marca",
+      "arquivo": "apps/panel/src/ui/shell.tsx",
+      "de": ", UsersThree, Waveform } from \"@phosphor-icons/react\";",
+      "para": ", UsersThree } from \"@phosphor-icons/react\";\nimport { RkhlMarca } from \"./rkhl-marca\";"
+    },
+    {
+      "ponto": "suspensão: a assinatura do molde",
+      "arquivo": "apps/panel/src/ui/suspended.tsx",
+      "de": "          <span className=\"mr-auto flex items-center gap-2 text-[1.13rem] font-bold tracking-[-0.01em]\">\n            <Waveform size={24} weight=\"duotone\" className=\"text-accent\" aria-hidden />\n            DeskVoice\n          </span>",
+      "para": "          <span className=\"mr-auto flex items-center gap-2.5\" role=\"img\" aria-label=\"RKHL Voice\">\n            <RkhlMarca tamanho=\"suspensa\" />\n          </span>"
+    },
+    {
+      "ponto": "suspensão: o import do componente da marca",
+      "arquivo": "apps/panel/src/ui/suspended.tsx",
+      "de": "import { Buildings, SignOut, Waveform } from \"@phosphor-icons/react\";",
+      "para": "import { Buildings, SignOut } from \"@phosphor-icons/react\";\nimport { RkhlMarca } from \"./rkhl-marca\";"
+    },
+    {
+      "ponto": "compartilhamento: a assinatura do molde",
+      "arquivo": "apps/panel/src/app/s/[token]/share-view.tsx",
+      "de": "          <span className=\"flex items-center gap-2 text-[1.2rem] font-bold tracking-[-0.01em]\">\n            <Waveform size={28} weight=\"duotone\" className=\"text-accent\" aria-hidden />\n            DeskVoice\n          </span>",
+      "para": "          <span className=\"flex items-center gap-2.5\" role=\"img\" aria-label=\"RKHL Voice\">\n            <RkhlMarca tamanho=\"pagina\" />\n          </span>"
+    },
+    {
+      "ponto": "compartilhamento: o import do componente da marca",
+      "arquivo": "apps/panel/src/app/s/[token]/share-view.tsx",
+      "de": "import { DownloadSimple, Waveform } from \"@phosphor-icons/react\";",
+      "para": "import { DownloadSimple } from \"@phosphor-icons/react\";\nimport { RkhlMarca } from \"../../../ui/rkhl-marca\";"
+    },
+    {
+      "ponto": "convite: a assinatura do molde",
+      "arquivo": "apps/panel/src/app/invite/[token]/page.tsx",
+      "de": "          <span className=\"flex items-center gap-2 text-[1.2rem] font-bold tracking-[-0.01em]\">\n            <Waveform size={28} weight=\"duotone\" className=\"text-accent\" aria-hidden />\n            DeskVoice\n          </span>",
+      "para": "          <span className=\"flex items-center gap-2.5\" role=\"img\" aria-label=\"RKHL Voice\">\n            <RkhlMarca tamanho=\"pagina\" />\n          </span>"
+    },
+    {
+      "ponto": "convite: o import do componente da marca",
+      "arquivo": "apps/panel/src/app/invite/[token]/page.tsx",
+      "de": "import { Waveform } from \"@phosphor-icons/react\";",
+      "para": "import { RkhlMarca } from \"../../../ui/rkhl-marca\";"
+    },
+    {
+      "ponto": "cor de destaque: o acento laranja do molde (só em tokens.css, nunca no TSX; --dv-on-accent já é o do molde)",
+      "arquivo": "apps/panel/src/design/tokens.css",
+      "de": "  --dv-accent: light-dark(#a2552f, #dd8f63);",
+      "para": "  --dv-accent: light-dark(#a8500a, #f58220);"
+    },
+    {
+      "ponto": "cor de destaque: o acento forte",
+      "arquivo": "apps/panel/src/design/tokens.css",
+      "de": "  --dv-accent-strong: light-dark(#874524, #e9a783);",
+      "para": "  --dv-accent-strong: light-dark(#8f4308, #f9a35a);"
+    },
+    {
+      "ponto": "cor de destaque: o acento suave",
+      "arquivo": "apps/panel/src/design/tokens.css",
+      "de": "  --dv-accent-soft: light-dark(#f6e8de, #36241a);",
+      "para": "  --dv-accent-soft: light-dark(#fbe9d8, #3a2412);"
+    },
+    {
+      "ponto": "endereço do repositório, que a tela de atualização lê (releases.ts:6)",
+      "arquivo": "package.json",
+      "de": "  \"repository\": \"github:DeskLabs-OpenSource/DeskVoice\",",
+      "para": "  \"repository\": \"github:pu2wxp-hash/rkhl-voice\","
+    }
+  ],
+  "arquivos": [
+    { "de": "rkhl/marca/rkhl-principal-letras-laranja.svg", "para": "apps/panel/public/rkhl-claro.svg" },
+    { "de": "rkhl/marca/rkhl-negativa-tema-escuro.svg", "para": "apps/panel/public/rkhl-escuro.svg" },
+    { "de": "rkhl/marca/icone.svg", "para": "apps/panel/src/app/icon.svg" },
+    { "de": "rkhl/marca/rkhl-marca.tsx", "para": "apps/panel/src/ui/rkhl-marca.tsx" }
+  ],
+  "anexos": [
+    { "arquivo": "apps/panel/src/app/globals.css", "deArquivo": "rkhl/marca/rkhl-marca.css" }
+  ]
+}
