@@ -85,8 +85,23 @@ function extrairPainel(image) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "rkhl-cerca-"));
   const container = execFileSync("docker", ["create", image], { encoding: "utf8" }).trim();
   try {
-    execFileSync("docker", ["cp", `${container}:/app/apps/panel/.next`, path.join(dir, ".next")]);
-    execFileSync("docker", ["cp", `${container}:/app/apps/panel/public`, path.join(dir, "public")]);
+    // O `docker cp` direto para uma pasta recusa, em Dockers mais novos (o do runner do GitHub),
+    // os symlinks do standalone do Next que apontam para fora da pasta copiada ("invalid
+    // symlink"). O stream tar (`docker cp … -`) não passa por essa validação, e o tar os grava
+    // como symlinks comuns; a varredura nunca os segue (walk só visita arquivos).
+    for (const [de, para] of [["/app/apps/panel/.next", ".next"], ["/app/apps/panel/public", "public"]]) {
+      const destino = path.join(dir, para);
+      const tarFile = path.join(dir, `${para}.tar`);
+      fs.mkdirSync(destino);
+      const fd = fs.openSync(tarFile, "w");
+      try {
+        execFileSync("docker", ["cp", `${container}:${de}`, "-"], { stdio: ["ignore", fd, "inherit"] });
+      } finally {
+        fs.closeSync(fd);
+      }
+      execFileSync("tar", ["-xf", tarFile, "-C", destino, "--strip-components=1"]);
+      fs.rmSync(tarFile);
+    }
   } finally {
     execFileSync("docker", ["rm", "-f", container], { stdio: "ignore" });
   }
