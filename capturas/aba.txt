@@ -1,0 +1,3 @@
+document.title: RKHL Voice
+link rel=icon href: /icon.svg?icon.3rgu_aremteu9.svg
+GET http://127.0.0.1:3080/icon.svg?icon.3rgu_aremteu9.svg: 200 image/svg+xml
