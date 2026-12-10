@@ -1,0 +1,20 @@
+/* Marca do RKHL Voice: o logo do tema ativo. Anexado a apps/panel/src/app/globals.css na
+   construção da imagem, pelo rkhl/aplicar-marca.mjs. Segue a mesma regra dos tokens light-dark():
+   o tema do sistema vale, e data-theme no <html> força um dos dois. */
+.rkhl-logo-escuro {
+  display: none;
+}
+:root[data-theme="dark"] .rkhl-logo-claro {
+  display: none;
+}
+:root[data-theme="dark"] .rkhl-logo-escuro {
+  display: block;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .rkhl-logo-claro {
+    display: none;
+  }
+  :root:not([data-theme="light"]) .rkhl-logo-escuro {
+    display: block;
+  }
+}

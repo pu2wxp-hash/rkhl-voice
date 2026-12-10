@@ -1,0 +1,232 @@
+# RKHL — sincronizar o ramo `rkhl` com as releases do original (especificação V1, D4).
+#
+# Toda segunda às 6h de Brasília (9h UTC), e manual com modo de ensaio:
+#   1. busca o original DIRETO, com --no-tags (a `main` do fork não é usada nem sincronizada);
+#   2. escolhe a última release estável do original com 7 dias ou mais (a quarentena);
+#   3. faz merge de refs/tags/vX.Y.Z do original — NUNCA do topo da main dele: é do merge da tag
+#      que a trava R6 do rkhl-release depende (o CHANGELOG do commit diz exatamente a versão);
+#   4. abre o PR sync/vX.Y.Z → rkhl com o CHANGELOG do intervalo, os caminhos sensíveis que
+#      mudaram, o aviso de migration nova e o aviso DESTACADO de workflow novo do original
+#      (workflow novo nasce LIGADO no fork e precisa ser revisto antes do merge);
+#   5. com conflito, abre o PR marcado "CONFLITO — PRECISA DO CODE", sem resolver nada.
+#
+# O PR é aberto com o RKHL_BOT_TOKEN, não com o GITHUB_TOKEN: o que o GITHUB_TOKEN cria não
+# dispara outros workflows (o ci.yml e o ensaio do rkhl-release não rodariam no PR), e ele não
+# pode empurrar mudanças em .github/workflows, que o merge do original pode trazer.
+#
+# Juntar o PR de sync: SEMPRE "Create a merge commit". Squash ou rebase cortam a história do
+# original, a trava R2 do rkhl-release reprova e a sincronização seguinte dá conflito em tudo.
+
+name: rkhl-sincronizar
+
+on:
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+    inputs:
+      ensaio:
+        description: "Ensaio: só imprime o que faria, sem ramo e sem PR"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rkhl-sincronizar
+  cancel-in-progress: false
+
+env:
+  ORIGINAL: DeskLabs-OpenSource/DeskVoice
+  QUARENTENA_DIAS: "7"
+
+jobs:
+  sincronizar:
+    name: sincronizar
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      ENSAIO: ${{ github.event_name == 'workflow_dispatch' && inputs.ensaio }}
+    steps:
+      - name: O segredo RKHL_BOT_TOKEN existe?
+        env:
+          TOKEN: ${{ secrets.RKHL_BOT_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::error::Falta o segredo RKHL_BOT_TOKEN (Settings › Secrets and variables › Actions). Sem ele o PR de sync não dispara o ci.yml nem o ensaio do rkhl-release, e não pode trazer mudanças em .github/workflows."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: rkhl
+          fetch-depth: 0
+          token: ${{ secrets.RKHL_BOT_TOKEN }}
+
+      - name: Escolher a versão do original (estável, com a quarentena)
+        id: escolha
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          limite="$(date -u -d "-${QUARENTENA_DIAS} days" +%s)"
+          # Estável = não é rascunho nem pré-versão e a tag é vX.Y.Z sem sufixo. A MAIOR versão,
+          # não a mais recente por data, para uma correção antiga não passar na frente.
+          tag="$(gh api --paginate "repos/${ORIGINAL}/releases?per_page=100" \
+                --jq '.[] | select(.draft == false and .prerelease == false) | "\(.tag_name) \(.published_at)"' \
+              | while read -r t quando; do
+                  [[ "$t" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+                  [ "$(date -u -d "$quando" +%s)" -le "$limite" ] || continue
+                  printf '%s\n' "$t"
+                done | sort -V | tail -1)"
+          if [ -z "$tag" ]; then
+            echo "nenhuma release estável do original com ${QUARENTENA_DIAS} dias ou mais: nada a sincronizar"
+            echo "tag=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "última release estável do original com ${QUARENTENA_DIAS}+ dias: ${tag}"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Buscar a tag do original e medir o intervalo
+        id: intervalo
+        if: steps.escolha.outputs.tag != ''
+        env:
+          TAG: ${{ steps.escolha.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # Para uma ref local à parte, com --no-tags: nenhuma tag do original entra no fork.
+          git fetch --no-tags "https://github.com/${ORIGINAL}" "+refs/tags/${TAG}:refs/rkhl-original/${TAG}"
+          novo="$(git rev-parse "refs/rkhl-original/${TAG}^{commit}")"
+          base="$(git merge-base origin/rkhl "$novo")" || { echo "::error::o rkhl e ${TAG} do original não têm ancestral comum."; exit 1; }
+          if [ "$base" = "$novo" ]; then
+            echo "o rkhl já contém ${TAG} do original (${novo:0:9}): nada a sincronizar"
+            echo "nada=sim" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # A versão que o rkhl contém sai do CHANGELOG no ponto em que ele encontrou o original
+          # por último, sem depender de tag nenhuma.
+          atual="$(git show "${base}:CHANGELOG.md" | sed -n 's/^## \[\([0-9][0-9.]*\)\].*/\1/p' | head -1)"
+          echo "versão do original que o rkhl contém: ${atual:-desconhecida}; base ${base:0:9}"
+          if [ -n "$atual" ] && [ "$(printf '%s\n%s\n' "$atual" "${TAG#v}" | sort -V | tail -1)" = "$atual" ]; then
+            echo "o rkhl já está em ${atual}, que não é anterior a ${TAG}: nada a sincronizar"
+            echo "nada=sim" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          ramo="sync/${TAG}"
+          if git ls-remote --exit-code --heads origin "$ramo" >/dev/null 2>&1; then
+            echo "o ramo ${ramo} já existe no fork (PR aberto ou já juntado): nada a fazer"
+            echo "nada=sim" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          { echo "nada=nao"; echo "novo=$novo"; echo "base=$base"; echo "atual=$atual"; echo "ramo=$ramo"; } >> "$GITHUB_OUTPUT"
+
+      - name: Juntar a tag do original e montar o PR
+        if: steps.escolha.outputs.tag != '' && steps.intervalo.outputs.nada == 'nao'
+        env:
+          TAG: ${{ steps.escolha.outputs.tag }}
+          NOVO: ${{ steps.intervalo.outputs.novo }}
+          BASE: ${{ steps.intervalo.outputs.base }}
+          ATUAL: ${{ steps.intervalo.outputs.atual }}
+          RAMO: ${{ steps.intervalo.outputs.ramo }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.RKHL_BOT_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "rkhl-bot"
+          git config user.email "rkhl-bot@users.noreply.github.com"
+          git checkout -q -b "$RAMO" origin/rkhl
+
+          conflito=nao
+          if ! git merge --no-ff --no-edit -m "sync: DeskVoice ${TAG} do original" "$NOVO" > /tmp/merge.log 2>&1; then
+            conflito=sim
+            git diff --name-only --diff-filter=U > /tmp/conflitos.txt || true
+            git merge --abort
+            # Sem resolver nada: o ramo vira o próprio commit do original, e o PR mostra no GitHub
+            # os arquivos em conflito com o rkhl. A trava R1 do rkhl-release impede publicá-lo
+            # por engano como versão do fork.
+            git checkout -q -B "$RAMO" "$NOVO"
+          fi
+
+          # Caminhos sensíveis (D4): o que muda instalação, atualização, imagens e os pontos da
+          # marca. Com `:(glob)`, diretório precisa de `**`.
+          pontos="$(node -e 'const p=require("./rkhl/pontos-da-marca.json");const f=new Set();for(const a of p.nomeDoProduto.arquivos)f.add(a.arquivo);for(const s of p.substituicoes)f.add(s.arquivo);for(const x of p.arquivos)f.add(x.para);for(const x of p.anexos)f.add(x.arquivo);process.stdout.write([...f].join("\n"));' 2>/dev/null || true)"
+          git diff --name-status "$BASE" "$NOVO" -- \
+            ':(glob)db/migrations/**' ':(glob)deploy/**' ':(glob)install/**' ':(glob).github/workflows/**' \
+            ':(glob)Dockerfile*' package.json pnpm-lock.yaml apps/panel/src/design/tokens.css > /tmp/sensiveis.txt
+          if [ -n "$pontos" ]; then
+            git diff --name-status "$BASE" "$NOVO" | while IFS=$'\t' read -r status arquivo resto; do
+              alvo="${resto:-$arquivo}"
+              if printf '%s\n' "$pontos" | grep -qxF "$alvo"; then printf '%s\t%s\n' "$status" "$alvo"; fi
+            done >> /tmp/sensiveis.txt
+            sort -u /tmp/sensiveis.txt -o /tmp/sensiveis.txt
+          fi
+          # Workflow NOVO do original nasce ligado no fork: precisa ser revisto (e desligado, se
+          # for de publicação) antes do merge.
+          git diff --name-only --diff-filter=A "$BASE" "$NOVO" -- .github/workflows/ > /tmp/workflows-novos.txt || true
+          # Migration nova: o executor a aplica em toda instalação na atualização.
+          git diff --name-only --diff-filter=A "$BASE" "$NOVO" -- db/migrations/ > /tmp/migrations-novas.txt || true
+
+          # CHANGELOG do intervalo: as seções do original acima da versão que o rkhl contém.
+          # (Em arquivo, e não em pipe: o exit do awk mataria o git show com SIGPIPE.)
+          git show "${NOVO}:CHANGELOG.md" > /tmp/changelog-novo.md
+          awk -v atual="$ATUAL" '
+            /^## \[/ { if (atual != "" && index($0, "## [" atual "]") == 1) exit; dentro=1 }
+            dentro { print }' /tmp/changelog-novo.md > /tmp/changelog.md
+
+          {
+            if [ "$conflito" = sim ]; then
+              echo "> [!CAUTION]"
+              echo "> **CONFLITO — PRECISA DO CODE.** O merge de \`${TAG}\` no \`rkhl\` deu conflito e não foi resolvido. Este ramo é o commit do original SEM as nossas mudanças: **não junte assim** (a trava R1 do rkhl-release reprovaria a publicação)."
+              echo ">"
+              echo "> Arquivos em conflito:"
+              sed "s/^/> - \`/; s/\$/\`/" /tmp/conflitos.txt
+              echo ""
+            fi
+            if [ -s /tmp/workflows-novos.txt ]; then
+              echo "> [!WARNING]"
+              echo "> **Workflow NOVO do original.** No fork ele nasce LIGADO. Revise antes de juntar e desligue nas configurações do repositório (\`gh workflow disable <arquivo>\`) se for de publicação ou só servir ao original:"
+              sed "s/^/> - \`/; s/\$/\`/" /tmp/workflows-novos.txt
+              echo ""
+            fi
+            if [ -s /tmp/migrations-novas.txt ]; then
+              echo "> [!WARNING]"
+              echo "> **Migration nova do original.** Toda instalação a aplica na atualização; confira cada uma antes de juntar:"
+              sed "s/^/> - \`/; s/\$/\`/" /tmp/migrations-novas.txt
+              echo ""
+            fi
+            echo "## Sincronização com o original: ${ATUAL:-?} → ${TAG#v}"
+            echo ""
+            echo "- Fonte: \`${ORIGINAL}\` em \`${NOVO}\` (merge de \`refs/tags/${TAG}\`, nunca da main)"
+            echo "- Base comum com o \`rkhl\`: \`${BASE}\`"
+            echo "- Ao juntar: **Create a merge commit** (nunca squash nem rebase: a trava R2 do rkhl-release exige a tag do original como ancestral). Depois do merge, o rkhl-release publica a versão \`${TAG}\` do fork."
+            echo "- Neste PR, o ensaio do rkhl-release constrói com a marca: se o original moveu um texto da marca, o rkhl/aplicar-marca.mjs falha AQUI, antes do merge."
+            echo ""
+            echo "## Caminhos sensíveis alterados"
+            echo ""
+            if [ -s /tmp/sensiveis.txt ]; then
+              echo '```'; head -300 /tmp/sensiveis.txt; echo '```'
+              n="$(wc -l < /tmp/sensiveis.txt)"; [ "$n" -le 300 ] || echo "(mais $((n-300)) arquivos)"
+            else
+              echo "Nenhum."
+            fi
+            echo ""
+            echo "## CHANGELOG do intervalo"
+            echo ""
+            head -c 40000 /tmp/changelog.md
+            [ "$(wc -c < /tmp/changelog.md)" -le 40000 ] || printf '\n\n(CHANGELOG cortado; o completo está no CHANGELOG.md do ramo.)\n'
+          } > /tmp/corpo.md
+
+          titulo="sync: DeskVoice ${TAG} do original"
+          [ "$conflito" = nao ] || titulo="CONFLITO — PRECISA DO CODE: ${titulo}"
+
+          if [ "$ENSAIO" = true ]; then
+            echo "ENSAIO: nada foi empurrado e nenhum PR foi aberto. O PR seria:"
+            echo "— ramo: ${RAMO} → rkhl (conflito: ${conflito})"
+            echo "— título: ${titulo}"
+            echo "— corpo:"
+            cat /tmp/corpo.md
+            exit 0
+          fi
+
+          git push -q origin "$RAMO"
+          gh api "repos/${REPO}/pulls" -f title="$titulo" -f head="$RAMO" -f base=rkhl -F body=@/tmp/corpo.md --jq '.html_url' \
+            | tee -a "$GITHUB_STEP_SUMMARY"

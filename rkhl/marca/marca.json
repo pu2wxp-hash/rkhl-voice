@@ -1,0 +1,30 @@
+{
+  "nome": "RKHL Voice",
+  "repositorio": "pu2wxp-hash/rkhl-voice",
+  "molde": {
+    "canvas": "https://claude.ai/artifact/673ke4pbAmzjvatdgaQw4P",
+    "aprovado": "2026-12-09 22h23, pelo Luciano, com a assinatura logo + \"Voice\"",
+    "copia": "cérebro, 01 Projetos/RKHL Voice/Arquivos/V1-molde-aprovado/"
+  },
+  "assinatura": {
+    "regra": "logo ROCKHILL como arquivo, seguido de \"Voice\" em negrito na tipografia do painel, letter-spacing -0.01em",
+    "logoClaro": "rkhl-principal-letras-laranja.svg",
+    "logoEscuro": "rkhl-negativa-tema-escuro.svg",
+    "larguraMinimaPx": 100,
+    "tamanhos": {
+      "entrada": { "logoPx": 120, "voicePx": 28, "telas": ["login"] },
+      "pagina": { "logoPx": 120, "voicePx": 28, "telas": ["convite", "compartilhamento"] },
+      "painel": { "logoPx": 104, "logoCelularPx": 100, "voicePx": 22, "telas": ["lateral", "cabeçalho no celular"] },
+      "suspensa": { "logoPx": 104, "voicePx": 22, "telas": ["suspensão"] }
+    }
+  },
+  "icone": {
+    "arquivo": "icone.svg",
+    "regra": "só as montanhas, definitivo (Q7, 09/12/2026); vira apps/panel/src/app/icon.svg e o título da aba vira \"RKHL Voice\""
+  },
+  "acento": {
+    "regra": "só os tokens do acento em apps/panel/src/design/tokens.css; --dv-on-accent já é igual ao do molde e não muda",
+    "claro": { "accent": "#a8500a", "strong": "#8f4308", "soft": "#fbe9d8", "onAccent": "#ffffff" },
+    "escuro": { "accent": "#f58220", "strong": "#f9a35a", "soft": "#3a2412", "onAccent": "#1d120b" }
+  }
+}
