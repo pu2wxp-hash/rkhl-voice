@@ -1,0 +1,537 @@
+# RKHL — construir e publicar a versão do fork (especificação V1, D2).
+#
+# A marca entra na CONSTRUÇÃO, nunca no código-fonte (D1): o job `construir` roda o verify no
+# código SEM a marca, aplica rkhl/aplicar-marca.mjs no runner, constrói as três imagens da árvore
+# trocada e confere com rkhl/cerca-marca.mjs. A versão do fork tem o MESMO número do original, sem
+# sufixo, e a primeira tag do fork nasce AQUI, pela API, nunca por `git push` de tag.
+#
+# Modos (o job `decidir` escolhe):
+#   - ENSAIO: PR deste repositório que toca os arquivos da marca (ou ramo sync/v*), ou
+#     workflow_dispatch com ensaio=sim. Constrói, confere e, no dispatch, prova o caminho
+#     save → artefato → load, sem login e sem push. Nenhuma credencial de escrita o alcança.
+#   - PUBLICAÇÃO: merge de um PR sync/vX.Y.Z, ou workflow_dispatch com ensaio=não no ramo rkhl.
+#     Passa pelas travas R1–R6 (abaixo), publica as imagens, confere DE FORA (sem login) e só
+#     então cria a tag e a release, com o GITHUB_TOKEN, que não dispara outros workflows.
+#
+# Travas: R1 o images.env do commit aponta para o GHCR deste dono (impede publicar o original);
+# R2 o commit contém a tag do original (por isso o PR de sync é juntado por merge, nunca squash);
+# R3 a tag ainda não existe no fork; R4 a release do original é estável e tem 7 dias ou mais
+# (quarentena); R5 o commit é ancestral de rkhl; R6 o CHANGELOG do commit diz exatamente a versão
+# publicada. Pacote novo no GHCR nasce privado: na primeira publicação real, `conferir-de-fora`
+# falha, os três pacotes são tornados públicos à mão e "Re-run failed jobs" termina o trabalho.
+
+name: rkhl-release
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    branches: [rkhl]
+  workflow_dispatch:
+    inputs:
+      versao:
+        description: "Versão X.Y.Z (sem o v) que o commit construído contém"
+        required: true
+        type: string
+      ensaio:
+        description: "Ensaio: constrói, confere e prova o save/load, sem publicar nada"
+        type: boolean
+        default: true
+
+permissions: {}
+
+# Só as publicações caem no grupo único `rkhl-release`, sem cancelamento: duas publicações nunca
+# correm juntas (a segunda encontra a tag na R3 e para). Cada ensaio de PR tem o seu grupo, e um
+# push novo cancela o anterior.
+concurrency:
+  group: ${{ ((github.event.action == 'closed' && github.event.pull_request.merged && startsWith(github.event.pull_request.head.ref, 'sync/v')) || (github.event_name == 'workflow_dispatch' && !inputs.ensaio)) && 'rkhl-release' || format('rkhl-release-ensaio-{0}', github.event.pull_request.number || github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'closed' }}
+
+env:
+  ORIGINAL: DeskLabs-OpenSource/DeskVoice
+  QUARENTENA_DIAS: "7"
+
+jobs:
+  # O modo, o commit construído e a versão. A versão sai do nome do ramo sync/vX.Y.Z ou da entrada
+  # do dispatch, sem rodar o release.ts; no PR comum ela fica vazia e o `construir` a calcula.
+  decidir:
+    name: decidir
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      modo: ${{ steps.decide.outputs.modo }}
+      ref: ${{ steps.decide.outputs.ref }}
+      versao: ${{ steps.decide.outputs.versao }}
+      capturas: ${{ steps.decide.outputs.capturas }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Decidir o modo
+        id: decide
+        env:
+          EVENTO: ${{ github.event_name }}
+          ACAO: ${{ github.event.action }}
+          REPO: ${{ github.repository }}
+          REPO_DO_PR: ${{ github.event.pull_request.head.repo.full_name }}
+          RAMO_PR: ${{ github.event.pull_request.head.ref }}
+          PR_JUNTADO: ${{ github.event.pull_request.merged }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          NUMERO_PR: ${{ github.event.pull_request.number }}
+          SHA_DO_MERGE: ${{ github.event.pull_request.merge_commit_sha }}
+          REF_DO_DISPATCH: ${{ github.ref }}
+          SHA_DO_DISPATCH: ${{ github.sha }}
+          VERSAO_INFORMADA: ${{ inputs.versao }}
+          ENSAIO: ${{ inputs.ensaio }}
+        run: |
+          set -euo pipefail
+          nada() { echo "$1"; { echo "modo=nada"; echo "ref="; echo "versao="; echo "capturas=false"; } >> "$GITHUB_OUTPUT"; exit 0; }
+          versao_do_ramo() { # sync/vX.Y.Z → X.Y.Z; outro nome → vazio
+            case "$1" in sync/v*) v="${1#sync/v}"; if [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then printf '%s' "$v"; fi ;; esac
+          }
+          if [ "$EVENTO" = workflow_dispatch ]; then
+            [[ "$VERSAO_INFORMADA" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::a entrada versao precisa ser X.Y.Z, sem o v (veio: '$VERSAO_INFORMADA')"; exit 1; }
+            if [ "$ENSAIO" = true ]; then
+              { echo "modo=ensaio"; echo "ref=$SHA_DO_DISPATCH"; echo "versao=$VERSAO_INFORMADA"; echo "capturas=true"; } >> "$GITHUB_OUTPUT"
+              echo "ensaio por dispatch: constrói $SHA_DO_DISPATCH como $VERSAO_INFORMADA, com capturas e save/load, sem publicar"
+            else
+              [ "$REF_DO_DISPATCH" = refs/heads/rkhl ] || { echo "::error::publicação por dispatch só no ramo rkhl (veio de $REF_DO_DISPATCH)"; exit 1; }
+              { echo "modo=publicacao"; echo "ref=$SHA_DO_DISPATCH"; echo "versao=$VERSAO_INFORMADA"; echo "capturas=false"; } >> "$GITHUB_OUTPUT"
+              echo "publicação por dispatch: $SHA_DO_DISPATCH como $VERSAO_INFORMADA"
+            fi
+            exit 0
+          fi
+          [ "$REPO_DO_PR" = "$REPO" ] || nada "PR de fora do repositório: nada a construir (o ensaio só roda em PR da casa)."
+          if [ "$ACAO" = closed ]; then
+            [ "$PR_JUNTADO" = true ] || nada "PR fechado sem merge: nada a publicar."
+            versao="$(versao_do_ramo "$RAMO_PR")"
+            [ -n "$versao" ] || nada "PR juntado que não é de sync: nada a publicar."
+            { echo "modo=publicacao"; echo "ref=$SHA_DO_MERGE"; echo "versao=$versao"; echo "capturas=false"; } >> "$GITHUB_OUTPUT"
+            echo "publicação: o merge do PR sync/v${versao} (${SHA_DO_MERGE})"
+            exit 0
+          fi
+          # PR aberto ou atualizado: ensaio quando toca os arquivos da marca, ou quando é de sync.
+          tocados="$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}")"
+          pontos="$(node -e 'const p=require("./rkhl/pontos-da-marca.json");const files=new Set();for(const a of p.nomeDoProduto.arquivos)files.add(a.arquivo);for(const s of p.substituicoes)files.add(s.arquivo);for(const f of p.arquivos){files.add(f.de);files.add(f.para);}for(const x of p.anexos){files.add(x.arquivo);files.add(x.deArquivo);}process.stdout.write([...files].join("\n"));' 2>/dev/null || true)"
+          toca=false
+          while IFS= read -r arquivo; do
+            [ -n "$arquivo" ] || continue
+            case "$arquivo" in
+              rkhl/*|.github/workflows/rkhl-*|deploy/images.env) toca=true ;;
+              *) if [ -n "$pontos" ] && printf '%s\n' "$pontos" | grep -qxF "$arquivo"; then toca=true; fi ;;
+            esac
+          done <<< "$tocados"
+          versao="$(versao_do_ramo "$RAMO_PR")"
+          if [ "$toca" = false ] && [ -z "$versao" ]; then
+            nada "O PR não toca os arquivos da marca nem é de sync: nada a ensaiar."
+          fi
+          capturas=false
+          if printf '%s\n' "$tocados" | grep -q '^rkhl/'; then capturas=true; fi
+          { echo "modo=ensaio"; echo "ref=refs/pull/${NUMERO_PR}/merge"; echo "versao=$versao"; echo "capturas=$capturas"; } >> "$GITHUB_OUTPUT"
+          echo "ensaio do PR #${NUMERO_PR} (capturas: ${capturas}; versão: ${versao:-a do CHANGELOG, calculada no construir})"
+
+  construir:
+    name: construir
+    needs: [decidir]
+    if: needs.decidir.outputs.modo != 'nada'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    outputs:
+      versao: ${{ steps.versao.outputs.versao }}
+      sha: ${{ steps.versao.outputs.sha }}
+      panel_id: ${{ steps.ids.outputs.panel_id }}
+      voice_id: ${{ steps.ids.outputs.voice_id }}
+      routines_id: ${{ steps.ids.outputs.routines_id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.decidir.outputs.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      # Passo 0: Node e dependências, para o release.ts e o verify.
+      - uses: ./.github/actions/setup
+      - name: A versão construída
+        id: versao
+        env:
+          VERSAO_DECIDIDA: ${{ needs.decidir.outputs.versao }}
+        run: |
+          set -euo pipefail
+          if [ -n "$VERSAO_DECIDIDA" ]; then
+            versao="$VERSAO_DECIDIDA"
+          else
+            # Ensaio de PR comum: a versão É a do CHANGELOG do commit construído.
+            versao="$(pnpm exec tsx scripts/release.ts current)"
+          fi
+          [[ "$versao" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::versão fora do formato X.Y.Z: '$versao'"; exit 1; }
+          sha="$(git rev-parse HEAD)"
+          { echo "versao=$versao"; echo "sha=$sha"; } >> "$GITHUB_OUTPUT"
+          echo "constrói ${sha} como ${versao}"
+      # Passo 1: a tag do original, SÓ para o runner (é a que a cerca migrations-come-after-the-
+      # last-release lê, e a âncora da R2). É proibido `git push` de tag neste workflow: a tag do
+      # fork só nasce pela API, no criar-release.
+      - name: Trazer a tag do original para o runner
+        env:
+          VERSAO: ${{ steps.versao.outputs.versao }}
+        run: git fetch --no-tags "https://github.com/${ORIGINAL}" "+refs/tags/v${VERSAO}:refs/tags/v${VERSAO}"
+      # Passo 2: as travas.
+      - name: "Trava R1: o images.env do commit aponta para o GHCR deste dono"
+        env:
+          DONO: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          dono="$(printf '%s' "$DONO" | tr '[:upper:]' '[:lower:]')"
+          grep -qxF "DESKVOICE_IMAGE_PREFIX=ghcr.io/${dono}" deploy/images.env || {
+            echo "::error::deploy/images.env não aponta para ghcr.io/${dono}: faltam as mudanças do fork (PR de sync CONFLITO juntado sem resolver?). Nada é construído."; exit 1; }
+      - name: "Trava R2: o commit construído contém a tag do original"
+        env:
+          VERSAO: ${{ steps.versao.outputs.versao }}
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor "refs/tags/v${VERSAO}" HEAD || {
+            echo "::error::o commit construído não contém v${VERSAO} do original. O PR de sync foi juntado com squash ou rebase? O merge, nunca o squash, mantém a tag como ancestral."; exit 1; }
+      - name: "Trava R3 (só publicação): a tag ainda não existe no fork"
+        if: needs.decidir.outputs.modo == 'publicacao'
+        env:
+          VERSAO: ${{ steps.versao.outputs.versao }}
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --tags origin "refs/tags/v${VERSAO}" >/dev/null 2>&1; then
+            echo "::error::a tag v${VERSAO} já existe no fork: versão publicada não se publica de novo."; exit 1
+          fi
+      - name: "Trava R4 (só publicação): a release do original é estável e passou a quarentena"
+        if: needs.decidir.outputs.modo == 'publicacao'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSAO: ${{ steps.versao.outputs.versao }}
+        run: |
+          set -euo pipefail
+          rel="$(gh api "repos/${ORIGINAL}/releases/tags/v${VERSAO}" --jq '"\(.draft) \(.prerelease) \(.published_at)"')"
+          read -r rascunho pre quando <<< "$rel"
+          { [ "$rascunho" = false ] && [ "$pre" = false ]; } || { echo "::error::v${VERSAO} do original é rascunho ou pré-versão."; exit 1; }
+          idade=$(( ( $(date -u +%s) - $(date -u -d "$quando" +%s) ) / 86400 ))
+          [ "$idade" -ge "$QUARENTENA_DIAS" ] || { echo "::error::v${VERSAO} do original tem ${idade} dia(s); a quarentena é de ${QUARENTENA_DIAS}."; exit 1; }
+          echo "v${VERSAO} do original publicada há ${idade} dia(s): passou a quarentena."
+      - name: "Trava R5 (só publicação): o commit construído é ancestral de rkhl"
+        if: needs.decidir.outputs.modo == 'publicacao'
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor HEAD origin/rkhl || { echo "::error::o commit construído não está no ramo rkhl."; exit 1; }
+      - name: "Trava R6: o CHANGELOG do commit construído diz exatamente a versão"
+        env:
+          VERSAO: ${{ steps.versao.outputs.versao }}
+        run: |
+          set -euo pipefail
+          atual="$(pnpm exec tsx scripts/release.ts current)"
+          [ "$atual" = "$VERSAO" ] || {
+            echo "::error::o CHANGELOG do commit construído diz ${atual}, e a versão publicada seria ${VERSAO}: o código de uma versão não sai com o número de outra."; exit 1; }
+      # Passo 3: o CI do original, no código SEM a marca, que continua valendo.
+      - name: Verify, sem a marca
+        run: pnpm verify
+      # Passo 4: os workflows, pelo actionlint (o ci.yml do PR 1 para antes dele; aqui ele roda).
+      - name: actionlint
+        run: docker run --rm -v "${PWD}:/repo" --workdir /repo rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667 -no-color
+      # Passo 5: a marca, sobre a árvore do runner. O repositório não muda.
+      - name: Aplicar a marca
+        run: node rkhl/aplicar-marca.mjs
+      # Passo 6: as três imagens, só amd64 (a VPS é amd64), a partir da árvore trocada
+      # (`context: .`; sem ele o construtor leria o git e ignoraria a troca), com load para a
+      # cerca e o docker save. Os nomes saem de image_ref, nunca escritos por extenso.
+      - name: Nomes das imagens, pela mesma função que o instalador usa
+        id: image
+        env:
+          VERSAO: ${{ steps.versao.outputs.versao }}
+        run: |
+          set -euo pipefail
+          source install/_common.sh
+          for process in ${APP_SERVICES}; do
+            echo "${process}_ref=$(image_ref "${process}" "${VERSAO}")" >> "$GITHUB_OUTPUT"
+          done
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: panel
+          platforms: linux/amd64
+          load: true
+          tags: ${{ steps.image.outputs.panel_ref }}
+          build-args: |
+            APP_VERSION=${{ steps.versao.outputs.versao }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.versao.outputs.versao }}
+            org.opencontainers.image.revision=${{ steps.versao.outputs.sha }}
+            org.opencontainers.image.licenses=MIT
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: voice
+          platforms: linux/amd64
+          load: true
+          tags: ${{ steps.image.outputs.voice_ref }}
+          build-args: |
+            APP_VERSION=${{ steps.versao.outputs.versao }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.versao.outputs.versao }}
+            org.opencontainers.image.revision=${{ steps.versao.outputs.sha }}
+            org.opencontainers.image.licenses=MIT
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: routines
+          platforms: linux/amd64
+          load: true
+          tags: ${{ steps.image.outputs.routines_ref }}
+          build-args: |
+            APP_VERSION=${{ steps.versao.outputs.versao }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.versao.outputs.versao }}
+            org.opencontainers.image.revision=${{ steps.versao.outputs.sha }}
+            org.opencontainers.image.licenses=MIT
+      # Passo 7: a cerca, sobre a árvore trocada e a imagem do painel carregada no runner.
+      - name: Cerca da marca
+        env:
+          PANEL_REF: ${{ steps.image.outputs.panel_ref }}
+        run: node rkhl/cerca-marca.mjs --arvore . --imagem "$PANEL_REF"
+      - name: Ids das imagens construídas
+        id: ids
+        env:
+          PANEL_REF: ${{ steps.image.outputs.panel_ref }}
+          VOICE_REF: ${{ steps.image.outputs.voice_ref }}
+          ROUTINES_REF: ${{ steps.image.outputs.routines_ref }}
+        run: |
+          set -euo pipefail
+          { echo "panel_id=$(docker image inspect --format '{{.Id}}' "$PANEL_REF")"
+            echo "voice_id=$(docker image inspect --format '{{.Id}}' "$VOICE_REF")"
+            echo "routines_id=$(docker image inspect --format '{{.Id}}' "$ROUTINES_REF")"; } >> "$GITHUB_OUTPUT"
+      # Passo 7a: as imagens passam adiante SÓ por docker save (nunca reconstruir: o build do Next
+      # não é reprodutível byte a byte, e a imagem publicada tem de ser a que a cerca viu). Roda na
+      # publicação e no ensaio por dispatch, que prova o caminho save → artefato → load.
+      - name: docker save das três imagens
+        if: needs.decidir.outputs.modo == 'publicacao' || github.event_name == 'workflow_dispatch'
+        env:
+          PANEL_REF: ${{ steps.image.outputs.panel_ref }}
+          VOICE_REF: ${{ steps.image.outputs.voice_ref }}
+          ROUTINES_REF: ${{ steps.image.outputs.routines_ref }}
+        run: |
+          set -euo pipefail
+          docker save "$PANEL_REF" "$VOICE_REF" "$ROUTINES_REF" | zstd -3 -T0 -o "${RUNNER_TEMP}/imagens.tar.zst"
+          ls -lh "${RUNNER_TEMP}/imagens.tar.zst"
+          echo "Tar das três imagens (zstd): $(du -h "${RUNNER_TEMP}/imagens.tar.zst" | cut -f1)" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: needs.decidir.outputs.modo == 'publicacao' || github.event_name == 'workflow_dispatch'
+        with:
+          name: imagens
+          path: ${{ runner.temp }}/imagens.tar.zst
+          retention-days: 1
+          if-no-files-found: error
+      - name: Apagar o tar do disco
+        if: needs.decidir.outputs.modo == 'publicacao' || github.event_name == 'workflow_dispatch'
+        run: rm -f "${RUNNER_TEMP}/imagens.tar.zst"
+      # Passo 8: as capturas das telas da marca, contra uma instalação de verdade no runner, com a
+      # árvore já trocada (install.sh --yes --build, como no job install do ci.yml). É proibido
+      # exportar DESKVOICE_VERSION aqui: com --build, o instalador para.
+      - name: Instalar de verdade no runner, com a marca
+        if: needs.decidir.outputs.capturas == 'true'
+        env:
+          DESKVOICE_DOMAIN: ""
+          DESKVOICE_ORG_NAME: Empresa do CI
+          DESKVOICE_OWNER_NAME: Pessoa do CI
+          DESKVOICE_OWNER_EMAIL: ci@example.test
+          DESKVOICE_PUBLIC_IP: 203.0.113.10
+          DESKVOICE_HEALTH_TIMEOUT: "420"
+        run: |
+          set -euo pipefail
+          DESKVOICE_OWNER_PASSWORD="ci-$(openssl rand -hex 16)"
+          echo "::add-mask::${DESKVOICE_OWNER_PASSWORD}"
+          export DESKVOICE_OWNER_PASSWORD
+          install -m 600 /dev/null "${RUNNER_TEMP}/owner-password"
+          printf '%s' "${DESKVOICE_OWNER_PASSWORD}" > "${RUNNER_TEMP}/owner-password"
+          bash install/install.sh --yes --build
+      - name: Versão do Playwright
+        id: playwright
+        if: needs.decidir.outputs.capturas == 'true'
+        run: echo "version=$(node -p "require('./apps/panel/package.json').devDependencies['@playwright/test']")" >> "${GITHUB_OUTPUT}"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: needs.decidir.outputs.capturas == 'true'
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+      - name: Capturas das telas da marca
+        if: needs.decidir.outputs.capturas == 'true'
+        env:
+          DESKVOICE_E2E_EMAIL: ci@example.test
+        run: |
+          set -euo pipefail
+          pnpm --filter ./apps/panel exec playwright install --with-deps --only-shell chromium
+          # Os specs moram em rkhl/capturas e entram em test/e2e SÓ no runner, sem commit: o
+          # @playwright/test é dependência de apps/panel e não é alcançado de rkhl/.
+          cp rkhl/capturas/*.spec.ts apps/panel/test/e2e/
+          entry="$(sed -n 's/^ *- "\(.*\):80"$/\1/p' deploy/docker-compose.override.yml | head -n 1)"
+          export DESKVOICE_E2E_URL="http://127.0.0.1:${entry##*:}"
+          DESKVOICE_E2E_PASSWORD="$(cat "${RUNNER_TEMP}/owner-password")"
+          export DESKVOICE_E2E_PASSWORD
+          echo "painel em ${DESKVOICE_E2E_URL}"
+          pnpm test:e2e -g rkhl-capturas
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && needs.decidir.outputs.capturas == 'true' && hashFiles('apps/panel/test/e2e/test-results/**') != ''
+        with:
+          name: capturas
+          path: apps/panel/test/e2e/test-results/
+          retention-days: 14
+
+  # Ensaio por dispatch: o caminho save → artefato → load é provado ANTES da primeira publicação
+  # real, sem login e sem push.
+  publicar-ensaio:
+    name: publicar-ensaio
+    needs: [decidir, construir]
+    if: needs.decidir.outputs.modo == 'ensaio' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: imagens
+          path: ${{ runner.temp }}
+      - name: docker load e conferência dos Ids, sem login e sem push
+        env:
+          PANEL_ID: ${{ needs.construir.outputs.panel_id }}
+          VOICE_ID: ${{ needs.construir.outputs.voice_id }}
+          ROUTINES_ID: ${{ needs.construir.outputs.routines_id }}
+        run: |
+          set -euo pipefail
+          zstd -d -c "${RUNNER_TEMP}/imagens.tar.zst" | docker load
+          for id in "$PANEL_ID" "$VOICE_ID" "$ROUTINES_ID"; do
+            docker image inspect "$id" >/dev/null || { echo "::error::a imagem ${id} não chegou inteira pelo artefato."; exit 1; }
+            echo "ok: ${id} carregada igual à construída"
+          done
+
+  # Passo 9: publicar as imagens carregadas do artefato, com os Ids conferidos.
+  publicar:
+    name: publicar
+    needs: [decidir, construir]
+    if: needs.decidir.outputs.modo == 'publicacao'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.construir.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: imagens
+          path: ${{ runner.temp }}
+      - name: docker load e conferência dos Ids
+        env:
+          VERSAO: ${{ needs.construir.outputs.versao }}
+          PANEL_ID: ${{ needs.construir.outputs.panel_id }}
+          VOICE_ID: ${{ needs.construir.outputs.voice_id }}
+          ROUTINES_ID: ${{ needs.construir.outputs.routines_id }}
+        run: |
+          set -euo pipefail
+          zstd -d -c "${RUNNER_TEMP}/imagens.tar.zst" | docker load
+          source install/_common.sh
+          for par in "panel:${PANEL_ID}" "voice:${VOICE_ID}" "routines:${ROUTINES_ID}"; do
+            process="${par%%:*}"; esperado="${par#*:}"
+            ref="$(image_ref "${process}" "${VERSAO}")"
+            carregado="$(docker image inspect --format '{{.Id}}' "$ref")"
+            [ "$carregado" = "$esperado" ] || { echo "::error::${ref}: o Id carregado (${carregado}) não é o construído (${esperado}). Nada é publicado."; exit 1; }
+            echo "ok: ${ref} = ${carregado}"
+          done
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Push das três imagens
+        env:
+          VERSAO: ${{ needs.construir.outputs.versao }}
+        run: |
+          set -euo pipefail
+          source install/_common.sh
+          for process in ${APP_SERVICES}; do
+            docker push "$(image_ref "${process}" "${VERSAO}")"
+          done
+
+  # Passo 10: a conferência DE FORA, num job separado e sem login nenhum, como a VPS vai ver (no
+  # mesmo job, o login do push esconderia o pacote privado).
+  conferir-de-fora:
+    name: conferir-de-fora
+    needs: [decidir, construir, publicar]
+    if: needs.decidir.outputs.modo == 'publicacao'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.construir.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: As três imagens baixam sem credencial e dizem a versão e o commit certos?
+        env:
+          VERSAO: ${{ needs.construir.outputs.versao }}
+          SHA: ${{ needs.construir.outputs.sha }}
+          DONO: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          source install/_common.sh
+          falhou=0
+          for process in ${APP_SERVICES}; do
+            ref="$(image_ref "${process}" "${VERSAO}")"
+            if ! docker pull --platform linux/amd64 "$ref" >/dev/null 2>&1; then
+              falhou=1
+              echo "::error::${ref} não baixa sem credencial. Pacote novo no GHCR nasce PRIVADO: em github.com/users/${DONO}/packages/container/deskvoice-${process}/settings, troque a visibilidade para Public e rode 'Re-run failed jobs', que refaz só esta conferência e a release."
+              continue
+            fi
+            v="$(docker image inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$ref" | sed -n 's/^APP_VERSION=//p')"
+            r="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$ref")"
+            echo "${ref}: APP_VERSION=${v} revision=${r}"
+            [ "$v" = "$VERSAO" ] || { falhou=1; echo "::error::${ref}: APP_VERSION=${v}, esperado ${VERSAO}."; }
+            [ "$r" = "$SHA" ] || { falhou=1; echo "::error::${ref}: revision=${r}, esperado ${SHA}."; }
+          done
+          exit "$falhou"
+
+  # Passo 11: só com tudo acima verde, a tag e a release, pelo GITHUB_TOKEN (não dispara outros
+  # workflows). O corpo é a nota do CHANGELOG com a troca de nome, sem tocar em URL.
+  criar-release:
+    name: criar-release
+    needs: [decidir, construir, conferir-de-fora]
+    if: needs.decidir.outputs.modo == 'publicacao'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.construir.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Criar a tag e a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSAO: ${{ needs.construir.outputs.versao }}
+          SHA: ${{ needs.construir.outputs.sha }}
+        run: |
+          set -euo pipefail
+          pnpm exec tsx scripts/release.ts notes "${VERSAO}" | node rkhl/aplicar-marca.mjs --texto > "${RUNNER_TEMP}/notas.md"
+          titulo="RKHL Voice ${VERSAO}"
+          if grep -q '^### Requer atenção' "${RUNNER_TEMP}/notas.md"; then titulo="${titulo} (requer atenção)"; fi
+          gh release create "v${VERSAO}" --target "${SHA}" --title "${titulo}" --notes-file "${RUNNER_TEMP}/notas.md"
+          echo "release v${VERSAO} criada sobre ${SHA}" >> "$GITHUB_STEP_SUMMARY"
