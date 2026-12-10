@@ -36,6 +36,10 @@ on:
         description: "Ensaio: constrói, confere e prova o save/load, sem publicar nada"
         type: boolean
         default: true
+      sem_quarentena:
+        description: "Exceção: publica sem a quarentena de 7 dias (decisão do Luciano, 10/12/2026). As outras condições da R4 continuam"
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -208,14 +212,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSAO: ${{ steps.versao.outputs.versao }}
+          SEM_QUARENTENA: ${{ inputs.sem_quarentena }}
         run: |
           set -euo pipefail
           rel="$(gh api "repos/${ORIGINAL}/releases/tags/v${VERSAO}" --jq '"\(.draft) \(.prerelease) \(.published_at)"')"
           read -r rascunho pre quando <<< "$rel"
           { [ "$rascunho" = false ] && [ "$pre" = false ]; } || { echo "::error::v${VERSAO} do original é rascunho ou pré-versão."; exit 1; }
-          idade=$(( ( $(date -u +%s) - $(date -u -d "$quando" +%s) ) / 86400 ))
-          [ "$idade" -ge "$QUARENTENA_DIAS" ] || { echo "::error::v${VERSAO} do original tem ${idade} dia(s); a quarentena é de ${QUARENTENA_DIAS}."; exit 1; }
-          echo "v${VERSAO} do original publicada há ${idade} dia(s): passou a quarentena."
+          # A exceção só existe por workflow_dispatch (na publicação por merge o input não vem) e
+          # só dispensa a idade: a release do original ainda tem que existir e ser estável.
+          if [ "$SEM_QUARENTENA" = "true" ]; then
+            echo "Publicada sem a quarentena de 7 dias, por decisão do Luciano em 10/12/2026." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            idade=$(( ( $(date -u +%s) - $(date -u -d "$quando" +%s) ) / 86400 ))
+            [ "$idade" -ge "$QUARENTENA_DIAS" ] || { echo "::error::v${VERSAO} do original tem ${idade} dia(s); a quarentena é de ${QUARENTENA_DIAS}."; exit 1; }
+            echo "v${VERSAO} do original publicada há ${idade} dia(s): passou a quarentena."
+          fi
       - name: "Trava R5 (só publicação): o commit construído é ancestral de rkhl"
         if: needs.decidir.outputs.modo == 'publicacao'
         run: |
@@ -528,9 +539,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSAO: ${{ needs.construir.outputs.versao }}
           SHA: ${{ needs.construir.outputs.sha }}
+          SEM_QUARENTENA: ${{ inputs.sem_quarentena }}
         run: |
           set -euo pipefail
           pnpm exec tsx scripts/release.ts notes "${VERSAO}" | node rkhl/aplicar-marca.mjs --texto > "${RUNNER_TEMP}/notas.md"
+          if [ "$SEM_QUARENTENA" = "true" ]; then
+            printf '\nPublicada sem a quarentena de 7 dias, por decisão do Luciano em 10/12/2026.\n' >> "${RUNNER_TEMP}/notas.md"
+          fi
           titulo="RKHL Voice ${VERSAO}"
           if grep -q '^### Requer atenção' "${RUNNER_TEMP}/notas.md"; then titulo="${titulo} (requer atenção)"; fi
           gh release create "v${VERSAO}" --target "${SHA}" --title "${titulo}" --notes-file "${RUNNER_TEMP}/notas.md"
